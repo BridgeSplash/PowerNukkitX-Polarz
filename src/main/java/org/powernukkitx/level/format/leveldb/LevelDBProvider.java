@@ -46,6 +46,7 @@ import org.jetbrains.annotations.Nullable;
 
 import java.io.BufferedInputStream;
 import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileNotFoundException;
@@ -77,6 +78,7 @@ public class LevelDBProvider implements LevelProvider {
     protected final LevelDBStorage storage;
     protected final Level level;
     protected final String path;
+    private final boolean polar;
     protected CompoundTag worldDynamicProperties;
     protected boolean worldDynamicPropertiesDirty = false;
     /**
@@ -109,9 +111,16 @@ public class LevelDBProvider implements LevelProvider {
     }
 
     public LevelDBProvider(Level level, String path) throws IOException {
+        this(level, path, false);
+    }
+
+    protected LevelDBProvider(Level level, String path, boolean polar) throws IOException {
         synchronized (CACHE) {
             this.storage = CACHE.computeIfAbsent(path, p -> {
                 try {
+                    if (polar) {
+                        return new LevelDBStorage(p, new PolarDatabase(Path.of(p, PolarDatabase.FILE_NAME)));
+                    }
                     return new LevelDBStorage(0, p, new Options()
                             .createIfMissing(true)
                             .compressionType(CompressionType.ZLIB_RAW)
@@ -124,6 +133,7 @@ public class LevelDBProvider implements LevelProvider {
         }
         this.path = path;
         this.level = level;
+        this.polar = polar;
         var levelDat = readLevelDat();
         if (levelDat == null) {
             levelDat = LevelDat.builder().build();
@@ -137,6 +147,10 @@ public class LevelDBProvider implements LevelProvider {
         this.worldDynamicProperties = (dp == null) ? new CompoundTag() : dp;
         this.worldDynamicPropertiesDirty = false;
         this.level.getVillageManager().load(this.storage.readVillages(getDimensionData()));
+        if (polar && storage.getDb().get(PolarProvider.metadataKey(getDimensionData())) == null) {
+            PolarProvider.writeMetadata(storage.getDb(), getDimensionData(), this.levelDat);
+            storage.flush();
+        }
     }
 
     @UsedByReflection
@@ -164,10 +178,7 @@ public class LevelDBProvider implements LevelProvider {
 
     public static void writeLevelDat(String pathName, DimensionData dimensionData, LevelDat levelDat) {
         Path path = Path.of(pathName);
-        String levelDatName = "level.dat";
-        if (dimensionData.getDimensionId() != 0) {
-            levelDatName = "level_Dim%s.dat".formatted(dimensionData.getDimensionId());
-        }
+        String levelDatName = levelDatName(dimensionData);
         var levelDatNow = path.resolve(levelDatName).toFile();
         try (var output = new FileOutputStream(levelDatNow);
              var nbtOutputStream = NbtUtils.createWriterLE(output)) {
@@ -676,7 +687,16 @@ public class LevelDBProvider implements LevelProvider {
     public void saveLevelData() {
         flushWorldDynamicProperties();
         storage.writeVillages(getDimensionData(), level.getVillageManager().getVillages());
-        writeLevelDat(path, getDimensionData(), this.levelDat);
+        if (polar) {
+            try {
+                PolarProvider.writeMetadata(storage.getDb(), getDimensionData(), this.levelDat);
+            } catch (IOException e) {
+                throw new UncheckedIOException("Failed to serialize Polar level metadata", e);
+            }
+            storage.flush();
+        } else {
+            writeLevelDat(path, getDimensionData(), this.levelDat);
+        }
     }
 
     @Override
@@ -812,10 +832,17 @@ public class LevelDBProvider implements LevelProvider {
         this.worldDynamicPropertiesDirty = false;
     }
 
+    static String levelDatName(DimensionData dimension) {
+        int id = dimension.getDimensionId();
+        return id == 0 ? "level.dat" : "level_Dim%s.dat".formatted(id);
+    }
+
     public synchronized LevelDat readLevelDat() throws IOException {
-        File levelDat = Path.of(path).resolve("level.dat").toFile();
-        if (!levelDat.exists()) return null;
-        try (var input = new FileInputStream(levelDat)) {
+        String fileName = polar ? levelDatName(getDimensionData()) : "level.dat";
+        File levelDat = Path.of(path).resolve(fileName).toFile();
+        byte[] embedded = polar ? storage.getDb().get(PolarProvider.metadataKey(getDimensionData())) : null;
+        if (embedded == null && !levelDat.exists()) return null;
+        try (var input = embedded == null ? new FileInputStream(levelDat) : new ByteArrayInputStream(embedded)) {
             //The first 8 bytes are magic number
             input.skip(8);
             final NbtMap d;
@@ -937,6 +964,15 @@ public class LevelDBProvider implements LevelProvider {
             log.error("The level.dat file does not exist!");
         }
         throw new IllegalStateException("level.dat is null!");
+    }
+
+    static byte[] encodeLevelDat(LevelDat levelDat) throws IOException {
+        var output = new ByteArrayOutputStream();
+        output.write(levelDatMagic);
+        try (var nbt = NbtUtils.createWriterLE(output)) {
+            nbt.writeTag(createWorldDataNBT(levelDat));
+        }
+        return output.toByteArray();
     }
 
     private static NbtMap createWorldDataNBT(LevelDat worldData) {

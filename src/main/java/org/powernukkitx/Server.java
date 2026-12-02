@@ -71,6 +71,7 @@ import org.powernukkitx.level.format.LevelProvider;
 import org.powernukkitx.level.format.LevelProviderFactory;
 import org.powernukkitx.level.format.LevelProviderManager;
 import org.powernukkitx.level.format.leveldb.LevelDBProvider;
+import org.powernukkitx.level.format.leveldb.PolarProvider;
 import org.powernukkitx.level.tickingarea.manager.SimpleTickingAreaManager;
 import org.powernukkitx.level.tickingarea.manager.TickingAreaManager;
 import org.powernukkitx.level.tickingarea.storage.JSONTickingAreaStorage;
@@ -636,6 +637,7 @@ public class Server {
 
         this.enablePlugins(PluginLoadOrder.STARTUP);
 
+        LevelProviderManager.addProvider("polar", PolarProvider.class);
         LevelProviderManager.addProvider("leveldb", LevelDBProvider.class);
 
         BlockLightProperties.build();
@@ -760,7 +762,7 @@ public class Server {
                 generatorConfig.put(2,
                     new LevelConfig.GeneratorConfig("the_end", seed, false, LevelConfig.AntiXrayMode.LOW, true,
                         DimensionEnum.THE_END.getDimensionData(), Collections.emptyMap()));
-                LevelConfig levelConfig = new LevelConfig("leveldb", true, generatorConfig);
+                LevelConfig levelConfig = new LevelConfig("polar", true, generatorConfig);
                 this.generateLevel(levelFolder, levelConfig);
             }
             this.setDefaultLevel(this.getLevelByName(levelFolder));
@@ -2640,15 +2642,27 @@ public class Server {
             return null;
         }
 
+        boolean polar = PolarProvider.isValid(path);
+        if (polar) {
+            try {
+                LevelConfig embedded = PolarProvider.readConfig(jpath);
+                if (embedded != null) return embedded;
+            } catch (IOException e) {
+                throw new UncheckedIOException("Failed to read Polar world config: " + path, e);
+            }
+        }
+
         File config = jpath.resolve("config.json").toFile();
         LevelConfig levelConfig;
         if (config.exists()) {
             try {
                 levelConfig = JSONUtils.from(config, LevelConfig.class);
-                FileUtils.write(config, JSONUtils.toPretty(levelConfig), StandardCharsets.UTF_8);
+                if (!polar) FileUtils.write(config, JSONUtils.toPretty(levelConfig), StandardCharsets.UTF_8);
             } catch (Exception e) {
                 throw new RuntimeException(e);
             }
+        } else if (polar) {
+            throw new LevelException("Polar world is missing its generator configuration: " + path);
         } else {
             // verify the provider
             LevelProviderFactory provider = LevelProviderManager.getProviderFactory(path);
@@ -2671,6 +2685,13 @@ public class Server {
                 FileUtils.write(config, JSONUtils.toPretty(levelConfig), StandardCharsets.UTF_8);
             } catch (IOException e) {
                 throw new RuntimeException(e);
+            }
+        }
+        if (polar) {
+            try {
+                PolarProvider.ensureConfig(jpath, levelConfig);
+            } catch (IOException e) {
+                throw new UncheckedIOException("Failed to migrate Polar world config: " + path, e);
             }
         }
         return levelConfig;
@@ -2751,15 +2772,17 @@ public class Server {
         Path jpath = Path.of(path);
         path = jpath.toString();
         File config = jpath.resolve("config.json").toFile();
-        if (config.exists()) {
-            try {
-                levelConfig = JSONUtils.from(new FileReader(config), LevelConfig.class);
+        if (PolarProvider.isValid(path)) {
+            levelConfig = getLevelConfig(name);
+        } else if (config.exists()) {
+            try (var reader = new FileReader(config)) {
+                levelConfig = JSONUtils.from(reader, LevelConfig.class);
                 FileUtils.write(config, JSONUtils.toPretty(levelConfig), StandardCharsets.UTF_8);
             } catch (Exception e) {
                 log.error("The levelConfig is not exists under the {} path", path);
                 return false;
             }
-        } else if (levelConfig != null) {
+        } else if (levelConfig != null && !"polar".equalsIgnoreCase(levelConfig.format())) {
             try {
                 jpath.toFile().mkdirs();
                 config.createNewFile();
@@ -2767,13 +2790,21 @@ public class Server {
             } catch (IOException e) {
                 throw new RuntimeException(e);
             }
-        } else {
+        } else if (levelConfig == null) {
             log.error("The levelConfig is not specified and no config.json exists under the {} path", path);
             return false;
         }
         if (levelConfig == null) {
             log.error("Could not load level " + name, new LevelException("Level config is not a valid"));
             return false;
+        }
+        if ("polar".equalsIgnoreCase(levelConfig.format())) {
+            try {
+                PolarProvider.ensureConfig(jpath, levelConfig);
+            } catch (IOException e) {
+                log.error("Could not initialize Polar world " + name, e);
+                return false;
+            }
         }
         for (var entry : levelConfig.generators().entrySet()) {
             LevelConfig.GeneratorConfig generatorConfig = entry.getValue();

@@ -68,6 +68,21 @@ public final class LevelDBStorage {
         db = new Iq80DBFactory().open(dbFolder, options);
     }
 
+    LevelDBStorage(String path, DB db) {
+        this.path = path;
+        this.db = db;
+    }
+
+    void flush() {
+        if (db instanceof PolarDatabase polar) {
+            try {
+                polar.flush();
+            } catch (IOException e) {
+                throw new UncheckedIOException("Failed to save Polar world", e);
+            }
+        }
+    }
+
     public synchronized void incrementRefCount() {
         this.refCount++;
     }

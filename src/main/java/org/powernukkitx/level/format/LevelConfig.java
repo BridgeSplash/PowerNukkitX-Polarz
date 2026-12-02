@@ -14,7 +14,7 @@ import java.util.concurrent.ThreadLocalRandom;
 @Data
 @Accessors(fluent = true)
 public class LevelConfig {
-    String format = "leveldb";
+    String format = "polar";
     boolean enable = true;
     Map<Integer, GeneratorConfig> generators;
 
