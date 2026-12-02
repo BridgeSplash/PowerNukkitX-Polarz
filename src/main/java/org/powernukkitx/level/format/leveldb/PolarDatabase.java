@@ -11,6 +11,7 @@ import org.iq80.leveldb.impl.WriteBatchImpl;
 import org.iq80.leveldb.util.Slice;
 
 import java.io.*;
+import java.nio.ByteBuffer;
 import java.nio.channels.Channels;
 import java.nio.channels.FileChannel;
 import java.nio.file.*;
@@ -23,6 +24,8 @@ final class PolarDatabase implements DB {
     private static final int POLAR_MAGIC = 0x506f6c72;
     private static final int EXTENSION_MAGIC = 0x504e5831;
     private static final int MAX_RECORD_BYTES = 32 * 1024 * 1024;
+    private static final int MAX_RECORD_KEY_BYTES = 4096;
+    private static final int ATOMIC_REPLACE_ATTEMPTS = 6;
     private static final Comparator<byte[]> KEY_ORDER = Arrays::compareUnsigned;
 
     private final Path file;
@@ -32,29 +35,36 @@ final class PolarDatabase implements DB {
 
     PolarDatabase(Path file) throws IOException {
         this.file = file;
-        try (var in = new DataInputStream(new BufferedInputStream(Files.newInputStream(file)))) {
+        try (var channel = FileChannel.open(file, StandardOpenOption.READ);
+             var in = new DataInputStream(new BufferedInputStream(Channels.newInputStream(channel)))) {
             if (in.readInt() != POLAR_MAGIC || in.readUnsignedShort() != 7
                     || readVarInt(in) != 0 || in.readUnsignedByte() != 0) {
                 throw new IOException("Unsupported PowerNukkitX Polar header");
             }
             int size = readVarInt(in);
-            if (size != Files.size(file) - 8 - varIntSize(size) || in.readByte() != -4 || in.readByte() != 19) {
+            long fileSize = channel.size();
+            if (size != fileSize - 8 - varIntSize(size) || in.readByte() != -4 || in.readByte() != 19) {
                 throw new IOException("Invalid PowerNukkitX Polar payload");
             }
             int extensionSize = readVarInt(in);
             if (extensionSize + (long) varIntSize(extensionSize) + 3 != size || in.readInt() != EXTENSION_MAGIC) {
                 throw new IOException("Missing PowerNukkitX Polar extension");
             }
-            var extension = new DataInputStream(new InflaterInputStream(in));
-            int count = extension.readInt();
-            if (count < 0) throw new IOException("Invalid Polar record count");
-            for (int i = 0; i < count; i++) {
-                byte[] key = readRecord(extension, 4096);
-                if (records.put(key, readRecord(extension, MAX_RECORD_BYTES)) != null) {
-                    throw new IOException("Duplicate Polar record");
-                }
+            var footer = ByteBuffer.allocate(1);
+            if (channel.read(footer, fileSize - 1) != 1 || footer.get(0) != 0) {
+                throw new IOException("Invalid Polar chunk count footer");
             }
-            if (extension.read() != -1) throw new IOException("Unexpected Polar extension data");
+            try (var extension = new DataInputStream(new InflaterInputStream(in))) {
+                int count = extension.readInt();
+                if (count < 0) throw new IOException("Invalid Polar record count");
+                for (int i = 0; i < count; i++) {
+                    byte[] key = readRecord(extension, MAX_RECORD_KEY_BYTES);
+                    if (records.put(key, readRecord(extension, MAX_RECORD_BYTES)) != null) {
+                        throw new IOException("Duplicate Polar record");
+                    }
+                }
+                if (extension.read() != -1) throw new IOException("Unexpected Polar extension data");
+            }
         }
     }
 
@@ -95,12 +105,33 @@ final class PolarDatabase implements DB {
                     out.flush();
                     channel.force(true);
                 }
-                Files.move(pending, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+                replaceSnapshot(pending, file);
             } finally {
                 Files.deleteIfExists(pending);
             }
         } finally {
             Files.deleteIfExists(extension);
+        }
+    }
+
+    private static void replaceSnapshot(Path pending, Path destination) throws IOException {
+        long delayMillis = 10;
+        for (int attempt = 1; ; attempt++) {
+            try {
+                Files.move(pending, destination, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+                return;
+            } catch (AccessDeniedException denied) {
+                if (attempt == ATOMIC_REPLACE_ATTEMPTS) throw denied;
+
+                try {
+                    Thread.sleep(delayMillis);
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    denied.addSuppressed(interrupted);
+                    throw denied;
+                }
+                delayMillis *= 2;
+            }
         }
     }
 
@@ -201,7 +232,7 @@ final class PolarDatabase implements DB {
     }
 
     private static void validateRecord(Slice key, Slice value) {
-        if (key.length() > 4096 || value.length() > MAX_RECORD_BYTES) {
+        if (key.length() > MAX_RECORD_KEY_BYTES || value.length() > MAX_RECORD_BYTES) {
             throw new IllegalArgumentException("Bedrock record exceeds Polar storage limits");
         }
     }
