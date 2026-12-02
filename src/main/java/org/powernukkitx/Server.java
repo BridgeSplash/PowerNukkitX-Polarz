@@ -134,6 +134,8 @@ import java.net.InetSocketAddress;
 import java.net.UnknownHostException;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.util.*;
 import java.util.List;
@@ -638,7 +640,6 @@ public class Server {
         this.enablePlugins(PluginLoadOrder.STARTUP);
 
         LevelProviderManager.addProvider("polar", PolarProvider.class);
-        LevelProviderManager.addProvider("leveldb", LevelDBProvider.class);
 
         BlockLightProperties.build();
 
@@ -865,7 +866,9 @@ public class Server {
     public void shutdown() {
         this.beforeStop();
 
-        network.setState(NetworkState.STOPPING);
+        if (network != null) {
+            network.setState(NetworkState.STOPPING);
+        }
         isRunning.compareAndSet(true, false);
     }
 
@@ -884,7 +887,9 @@ public class Server {
             log.error("Exception while beforestop", e);
         }
 
-        network.setState(NetworkState.STOPPING);
+        if (network != null) {
+            network.setState(NetworkState.STOPPING);
+        }
         isRunning.compareAndSet(true, false);
 
         this.hasStopped = true;
@@ -974,7 +979,9 @@ public class Server {
 
         try {
             log.debug("Stopping network interfaces");
-            network.shutdown();
+            if (network != null) {
+                network.shutdown();
+            }
             playerDataDB.close();
         } catch (Throwable e) {
             log.error("Exception while stopping network interfaces", e);
@@ -2643,6 +2650,10 @@ public class Server {
         }
 
         boolean polar = PolarProvider.isValid(path);
+        if (!polar && Files.exists(jpath.resolve("db"), LinkOption.NOFOLLOW_LINKS)) {
+            log.error("Cannot load LevelDB world '{}'. This build only loads Polar worlds.", levelFolderName);
+            return null;
+        }
         if (polar) {
             try {
                 LevelConfig embedded = PolarProvider.readConfig(jpath);
@@ -2657,6 +2668,10 @@ public class Server {
         if (config.exists()) {
             try {
                 levelConfig = JSONUtils.from(config, LevelConfig.class);
+                if (isLevelDbFormat(levelConfig)) {
+                    log.error("Cannot load world '{}' with LevelDB configuration. This build only loads Polar worlds.", levelFolderName);
+                    return null;
+                }
                 if (!polar) FileUtils.write(config, JSONUtils.toPretty(levelConfig), StandardCharsets.UTF_8);
             } catch (Exception e) {
                 throw new RuntimeException(e);
@@ -2774,14 +2789,24 @@ public class Server {
         File config = jpath.resolve("config.json").toFile();
         if (PolarProvider.isValid(path)) {
             levelConfig = getLevelConfig(name);
+        } else if (Files.exists(jpath.resolve("db"), LinkOption.NOFOLLOW_LINKS)) {
+            log.error("Cannot generate Polar world '{}' over an existing LevelDB folder.", name);
+            return false;
         } else if (config.exists()) {
             try (var reader = new FileReader(config)) {
                 levelConfig = JSONUtils.from(reader, LevelConfig.class);
+                if (isLevelDbFormat(levelConfig)) {
+                    log.error("Cannot generate world '{}' with LevelDB configuration. This build only creates Polar worlds.", name);
+                    return false;
+                }
                 FileUtils.write(config, JSONUtils.toPretty(levelConfig), StandardCharsets.UTF_8);
             } catch (Exception e) {
                 log.error("The levelConfig is not exists under the {} path", path);
                 return false;
             }
+        } else if (isLevelDbFormat(levelConfig)) {
+            log.error("Cannot generate a LevelDB world '{}'. This build only creates Polar worlds.", name);
+            return false;
         } else if (levelConfig != null && !"polar".equalsIgnoreCase(levelConfig.format())) {
             try {
                 jpath.toFile().mkdirs();
@@ -2838,6 +2863,10 @@ public class Server {
         return true;
     }
     // endregion
+
+    private static boolean isLevelDbFormat(@Nullable LevelConfig config) {
+        return config != null && config.format() != null && "leveldb".equalsIgnoreCase(config.format().trim());
+    }
 
     // region Ban, OP and Whitelist
     public BanList getNameBans() {
