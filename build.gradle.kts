@@ -77,8 +77,18 @@ dependencies {
     testAnnotationProcessor(libs.lombok)
 }
 
+val bedrockProtocolVersion = libs.versions.bedrock.protocol.get()
+
 configurations.all {
     resolutionStrategy {
+        eachDependency {
+            if (requested.group == "org.powernukkitx.protocol"
+                && requested.name in listOf("bedrock-codec", "common")
+                && requested.version == "3.0.0.Beta8-SNAPSHOT") {
+                useVersion(bedrockProtocolVersion)
+                because("The Bedrock protocol modules must use the same snapshot build")
+            }
+        }
         cacheDynamicVersionsFor(10, TimeUnit.MINUTES)
         cacheChangingModulesFor(10, TimeUnit.MINUTES)
         preferProjectModules()

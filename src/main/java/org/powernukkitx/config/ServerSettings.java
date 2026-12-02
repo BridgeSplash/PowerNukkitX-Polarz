@@ -4,9 +4,15 @@ import org.powernukkitx.config.category.*;
 import eu.okaeri.configs.OkaeriConfig;
 import eu.okaeri.configs.annotation.Comment;
 import eu.okaeri.configs.annotation.CustomKey;
+import eu.okaeri.configs.exception.OkaeriException;
 import lombok.EqualsAndHashCode;
 import lombok.Getter;
 import lombok.experimental.Accessors;
+import org.jetbrains.annotations.NotNull;
+
+import java.io.File;
+import java.io.IOException;
+import java.nio.file.Files;
 
 @EqualsAndHashCode(callSuper = true)
 @Getter
@@ -51,4 +57,13 @@ public final class ServerSettings extends OkaeriConfig {
     @Comment("pnx.settings.version")
     @CustomKey("config")
     private ConfigSettings configSettings = new ConfigSettings();
+
+    @Override
+    public OkaeriConfig load(@NotNull File file) throws OkaeriException {
+        try (var input = Files.newInputStream(file.toPath())) {
+            return super.load(input);
+        } catch (IOException e) {
+            throw new OkaeriException("failed #load using file " + file, e);
+        }
+    }
 }
