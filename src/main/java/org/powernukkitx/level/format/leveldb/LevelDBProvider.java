@@ -119,7 +119,7 @@ public class LevelDBProvider implements LevelProvider {
             this.storage = CACHE.computeIfAbsent(path, p -> {
                 try {
                     if (polar) {
-                        return new LevelDBStorage(p, new PolarDatabase(Path.of(p, PolarDatabase.FILE_NAME)));
+                        return new LevelDBStorage(p, new PolarDatabase(PolarProvider.snapshotPath(Path.of(p))));
                     }
                     return new LevelDBStorage(0, p, new Options()
                             .createIfMissing(true)

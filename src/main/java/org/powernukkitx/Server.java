@@ -71,6 +71,7 @@ import org.powernukkitx.level.format.LevelProvider;
 import org.powernukkitx.level.format.LevelProviderFactory;
 import org.powernukkitx.level.format.LevelProviderManager;
 import org.powernukkitx.level.format.leveldb.LevelDBProvider;
+import org.powernukkitx.level.format.leveldb.JavaPolarImporter;
 import org.powernukkitx.level.format.leveldb.PolarProvider;
 import org.powernukkitx.level.tickingarea.manager.SimpleTickingAreaManager;
 import org.powernukkitx.level.tickingarea.manager.TickingAreaManager;
@@ -2650,6 +2651,14 @@ public class Server {
         }
 
         boolean polar = PolarProvider.isValid(path);
+        if (!polar) {
+            try {
+                if (JavaPolarImporter.findUpload(jpath) != null) return null;
+            } catch (IOException e) {
+                log.error("Cannot inspect Java Polar map '{}': {}", levelFolderName, e.getMessage());
+                return null;
+            }
+        }
         if (!polar && Files.exists(jpath.resolve("db"), LinkOption.NOFOLLOW_LINKS)) {
             log.error("Cannot load LevelDB world '{}'. This build only loads Polar worlds.", levelFolderName);
             return null;
@@ -2719,9 +2728,7 @@ public class Server {
      * @return whether load success
      */
     public boolean loadLevel(String levelFolderName) {
-        LevelConfig levelConfig = getLevelConfig(levelFolderName);
-        if (levelConfig == null)
-            return false;
+        if (levelFolderName.isBlank()) throw new LevelException("Invalid empty level name");
 
         String path;
         if (levelFolderName.contains("/") || levelFolderName.contains("\\")) {
@@ -2729,7 +2736,29 @@ public class Server {
         } else {
             path = new File(this.getDataPath(), "worlds/" + levelFolderName).getAbsolutePath();
         }
-        String pathS = Path.of(path).toString();
+        Path directory = Path.of(path);
+        String pathS = directory.toString();
+        try {
+            Path upload = JavaPolarImporter.findUpload(directory);
+            if (upload != null) JavaPolarImporter.importWorld(this, upload, levelFolderName);
+        } catch (IOException | RuntimeException e) {
+            log.error("Cannot load Java Polar map '{}': {}", levelFolderName, e.getMessage());
+            return false;
+        }
+        if (PolarProvider.isValid(pathS)) {
+            try {
+                return PolarProvider.withOpenSnapshot(directory, () -> loadConfiguredLevel(levelFolderName, pathS));
+            } catch (IOException e) {
+                log.error("Cannot open Polar world '{}'", levelFolderName, e);
+                return false;
+            }
+        }
+        return loadConfiguredLevel(levelFolderName, pathS);
+    }
+
+    private boolean loadConfiguredLevel(String levelFolderName, String pathS) {
+        LevelConfig levelConfig = getLevelConfig(levelFolderName);
+        if (levelConfig == null) return false;
 
         LevelProviderFactory provider = LevelProviderManager.getProviderFactory(pathS);
         if (provider == null) {
@@ -2787,6 +2816,15 @@ public class Server {
         Path jpath = Path.of(path);
         path = jpath.toString();
         File config = jpath.resolve("config.json").toFile();
+        try {
+            if (JavaPolarImporter.findUpload(jpath) != null) {
+                log.error("Cannot generate world '{}' over an existing Polar upload.", name);
+                return false;
+            }
+        } catch (IOException e) {
+            log.error("Cannot inspect Java Polar map '{}': {}", name, e.getMessage());
+            return false;
+        }
         if (PolarProvider.isValid(path)) {
             levelConfig = getLevelConfig(name);
         } else if (Files.exists(jpath.resolve("db"), LinkOption.NOFOLLOW_LINKS)) {

@@ -14,6 +14,8 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 
 public final class PolarProvider extends LevelDBProvider {
+    static final String IMPORTED_FILE_NAME = "world.bedrock.polar";
+
     private static final byte[] CONFIG_KEY = "PNX_POLAR_CONFIG".getBytes(StandardCharsets.UTF_8);
 
     static byte[] metadataKey(DimensionData dimension) {
@@ -24,12 +26,30 @@ public final class PolarProvider extends LevelDBProvider {
         store.put(metadataKey(dimension), encodeLevelDat(data));
     }
 
+    public static boolean withOpenSnapshot(Path directory, java.util.function.BooleanSupplier load) throws IOException {
+        String path = directory.toString();
+        LevelDBStorage storage;
+        synchronized (CACHE) {
+            storage = CACHE.get(path);
+            if (storage == null) {
+                storage = new LevelDBStorage(path, new PolarDatabase(snapshotPath(directory)));
+                CACHE.put(path, storage);
+            }
+            storage.incrementRefCount();
+        }
+        try {
+            return load.getAsBoolean();
+        } finally {
+            storage.close();
+        }
+    }
+
     public static LevelConfig readConfig(Path directory) throws IOException {
         String path = directory.toString();
         synchronized (CACHE) {
             var loaded = CACHE.get(path);
             if (loaded != null) return decodeConfig(loaded.getDb().get(CONFIG_KEY));
-            try (var store = new PolarDatabase(directory.resolve(PolarDatabase.FILE_NAME))) {
+            try (var store = new PolarDatabase(snapshotPath(directory))) {
                 return decodeConfig(store.get(CONFIG_KEY));
             }
         }
@@ -55,7 +75,7 @@ public final class PolarProvider extends LevelDBProvider {
                 }
                 return;
             }
-            Path snapshot = directory.resolve(PolarDatabase.FILE_NAME);
+            Path snapshot = snapshotPath(directory);
             if (Files.notExists(snapshot)) PolarDatabase.create(snapshot);
             try (var store = new PolarDatabase(snapshot)) {
                 if (store.get(CONFIG_KEY) == null) store.put(CONFIG_KEY, bytes);
@@ -78,7 +98,7 @@ public final class PolarProvider extends LevelDBProvider {
         if (Files.exists(directory.resolve("db"))) {
             throw new IOException("Existing LevelDB world requires migration: " + path);
         }
-        Path snapshot = directory.resolve(PolarDatabase.FILE_NAME);
+        Path snapshot = snapshotPath(directory);
         if (Files.notExists(snapshot)) PolarDatabase.create(snapshot);
         if (Files.exists(directory.resolve(levelDatName(generator.dimensionData())))) return;
         synchronized (CACHE) {
@@ -105,6 +125,13 @@ public final class PolarProvider extends LevelDBProvider {
     @UsedByReflection
     public static boolean isValid(String path) {
         Path directory = Path.of(path);
-        return Files.isRegularFile(directory.resolve(PolarDatabase.FILE_NAME));
+        return PolarDatabase.hasNativeHeader(snapshotPath(directory));
+    }
+
+    static Path snapshotPath(Path directory) {
+        Path regular = directory.resolve(PolarDatabase.FILE_NAME);
+        Path imported = directory.resolve(IMPORTED_FILE_NAME);
+        if (!Files.isRegularFile(imported) || PolarDatabase.hasNativeHeader(regular)) return regular;
+        return imported;
     }
 }

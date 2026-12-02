@@ -83,8 +83,10 @@ public final class LevelDBStorage {
         }
     }
 
-    public synchronized void incrementRefCount() {
-        this.refCount++;
+    public void incrementRefCount() {
+        synchronized (LevelDBProvider.CACHE) {
+            this.refCount++;
+        }
     }
 
     public IChunk readChunk(int x, int z, LevelProvider levelProvider) throws IOException {
@@ -257,13 +259,13 @@ public final class LevelDBStorage {
         }
     }
 
-    public synchronized void close() {
+    public void close() {
         synchronized (LevelDBProvider.CACHE) {
             refCount--;
             if (refCount <= 0) {
                 try {
                     db.close();
-                    LevelDBProvider.CACHE.remove(path);
+                    LevelDBProvider.CACHE.remove(path, this);
                 } catch (IOException e) {
                     throw new UncheckedIOException(e);
                 }

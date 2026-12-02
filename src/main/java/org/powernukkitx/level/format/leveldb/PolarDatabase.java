@@ -54,7 +54,7 @@ final class PolarDatabase implements DB {
             if (channel.read(footer, fileSize - 1) != 1 || footer.get(0) != 0) {
                 throw new IOException("Invalid Polar chunk count footer");
             }
-            try (var extension = new DataInputStream(new InflaterInputStream(in))) {
+            try (var extension = new DataInputStream(new BufferedInputStream(new InflaterInputStream(in)))) {
                 int count = extension.readInt();
                 if (count < 0) throw new IOException("Invalid Polar record count");
                 for (int i = 0; i < count; i++) {
@@ -65,6 +65,20 @@ final class PolarDatabase implements DB {
                 }
                 if (extension.read() != -1) throw new IOException("Unexpected Polar extension data");
             }
+        }
+    }
+
+    static boolean hasNativeHeader(Path file) {
+        if (!Files.isRegularFile(file)) return false;
+        try (var in = new DataInputStream(new BufferedInputStream(Files.newInputStream(file)))) {
+            if (in.readInt() != POLAR_MAGIC || in.readUnsignedShort() != 7
+                    || readVarInt(in) != 0 || in.readUnsignedByte() != 0) return false;
+            readVarInt(in);
+            in.skipNBytes(2);
+            readVarInt(in);
+            return in.readInt() == EXTENSION_MAGIC;
+        } catch (IOException e) {
+            return false;
         }
     }
 
@@ -114,7 +128,7 @@ final class PolarDatabase implements DB {
         }
     }
 
-    private static void replaceSnapshot(Path pending, Path destination) throws IOException {
+    static void replaceSnapshot(Path pending, Path destination) throws IOException {
         long delayMillis = 10;
         for (int attempt = 1; ; attempt++) {
             try {
