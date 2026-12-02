@@ -94,6 +94,14 @@ public final class LevelDBStorage {
                 .chunkX(x)
                 .chunkZ(z)
                 .levelProvider(levelProvider);
+        if (db instanceof PolarDatabase) {
+            byte[] bytes = db.get(PolarChunkSerializer.key(builder.getDimensionData().getDimensionId(), x, z));
+            if (bytes != null) {
+                PolarChunkSerializer.read(bytes, builder);
+                return builder.build();
+            }
+        }
+        if (db instanceof PolarDatabase && !hasLegacyChunk(x, z, builder.getDimensionData())) return null;
         if (!LevelDBChunkSerializer.INSTANCE.deserialize(this.db, builder)) {
             return null;
         }
@@ -106,8 +114,34 @@ public final class LevelDBStorage {
 
     public void writeChunk(IChunk chunk) throws IOException {
         try (WriteBatch writeBatch = createBatch()) {
-            LevelDBChunkSerializer.INSTANCE.serialize(writeBatch, chunk);
+            serializeChunk(writeBatch, chunk);
             writeBatch(writeBatch);
+        }
+    }
+
+    private static final List<LevelDBKeyUtil> LEGACY_CHUNK_RECORDS = List.of(LevelDBKeyUtil.VERSION,
+            LevelDBKeyUtil.LEGACY_VERSION, LevelDBKeyUtil.CHUNK_FINALIZED_STATE, LevelDBKeyUtil.DATA_2D,
+            LevelDBKeyUtil.DATA_3D, LevelDBKeyUtil.BLOCK_ENTITIES, LevelDBKeyUtil.ENTITIES, LevelDBKeyUtil.PNX_EXTRA_DATA);
+
+    private boolean hasLegacyChunk(int x, int z, DimensionData dimension) {
+        return db.get(LevelDBKeyUtil.VERSION.getKey(x, z, dimension)) != null
+                || db.get(LevelDBKeyUtil.LEGACY_VERSION.getKey(x, z, dimension)) != null;
+    }
+
+    void serializeChunk(WriteBatch batch, IChunk chunk) {
+        if (db instanceof PolarDatabase) {
+            PolarChunkSerializer.write(batch, chunk);
+            int x = chunk.getX(), z = chunk.getZ();
+            var dimension = chunk.getProvider().getDimensionData();
+            if (hasLegacyChunk(x, z, dimension)) {
+                for (var type : LEGACY_CHUNK_RECORDS) batch.delete(type.getKey(x, z, dimension));
+                for (int y = dimension.getMinSectionY(); y <= dimension.getMaxSectionY(); y++) {
+                    batch.delete(LevelDBKeyUtil.CHUNK_SECTION_PREFIX.getKey(x, z, y, dimension));
+                    batch.delete(LevelDBKeyUtil.PNX_LIGHT.getKey(x, z, y, dimension));
+                }
+            }
+        } else {
+            LevelDBChunkSerializer.INSTANCE.serialize(batch, chunk);
         }
     }
 

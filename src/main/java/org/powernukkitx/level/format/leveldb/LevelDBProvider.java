@@ -639,20 +639,17 @@ public class LevelDBProvider implements LevelProvider {
 
     @Override
     public void saveChunks(Collection<IChunk> chunks) {
-        try (WriteBatch batch = storage.createBatch()) {
-            WriteBatchHelper helper = new WriteBatchHelper();
-            CompletableFuture.runAsync(() -> chunks.parallelStream().filter(IChunk::hasChanged).forEach(chunk -> {
-                // Clear the dirty flag before serializing so a change made
-                // mid-save (e.g. taking an item from a chest) re-marks the chunk
-                // dirty and gets persisted on the next save instead of being lost.
+        var dirty = chunks.stream().filter(IChunk::hasChanged).toList();
+        try (WriteBatch batch = storage.createBatch(); var helper = new WriteBatchHelper()) {
+            CompletableFuture.runAsync(() -> dirty.parallelStream().forEach(chunk -> {
                 chunk.setChanged(false);
-                LevelDBChunkSerializer.INSTANCE.serialize(helper, chunk);
+                storage.serializeChunk(helper, chunk);
             }), Server.getInstance().getComputeThreadPool()).join();
             helper.write(batch);
-            helper.close();
             storage.writeBatch(batch);
-        } catch (IOException e) {
-            throw new RuntimeException(e);
+        } catch (IOException | RuntimeException e) {
+            dirty.forEach(chunk -> chunk.setChanged(true));
+            throw new IllegalStateException("Could not save chunk batch", e);
         }
     }
 

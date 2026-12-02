@@ -16,20 +16,23 @@ import java.nio.channels.Channels;
 import java.nio.channels.FileChannel;
 import java.nio.file.*;
 import java.util.*;
-import java.util.zip.DeflaterOutputStream;
+import com.google.common.io.ByteStreams;
+import io.airlift.compress.zstd.ZstdInputStream;
+import io.airlift.compress.zstd.ZstdOutputStream;
 import java.util.zip.InflaterInputStream;
 
 final class PolarDatabase implements DB {
     static final String FILE_NAME = "world.polar";
     private static final int POLAR_MAGIC = 0x506f6c72;
-    private static final int EXTENSION_MAGIC = 0x504e5831;
+    private static final int LEGACY_MAGIC = 0x504e5831;
+    private static final int EXTENSION_MAGIC = 0x504e5832;
     private static final int MAX_RECORD_BYTES = 32 * 1024 * 1024;
     private static final int MAX_RECORD_KEY_BYTES = 4096;
     private static final int ATOMIC_REPLACE_ATTEMPTS = 6;
-    private static final Comparator<byte[]> KEY_ORDER = Arrays::compareUnsigned;
+
 
     private final Path file;
-    private final NavigableMap<byte[], byte[]> records = new TreeMap<>(KEY_ORDER);
+    private final PolarRecords records = new PolarRecords();
     private boolean dirty;
     private boolean closed;
 
@@ -47,25 +50,32 @@ final class PolarDatabase implements DB {
                 throw new IOException("Invalid PowerNukkitX Polar payload");
             }
             int extensionSize = readVarInt(in);
-            if (extensionSize + (long) varIntSize(extensionSize) + 3 != size || in.readInt() != EXTENSION_MAGIC) {
+            int magic = in.readInt();
+            if (extensionSize < 4 || extensionSize + (long) varIntSize(extensionSize) + 3 != size || !isNativeMagic(magic)) {
                 throw new IOException("Missing PowerNukkitX Polar extension");
             }
             var footer = ByteBuffer.allocate(1);
             if (channel.read(footer, fileSize - 1) != 1 || footer.get(0) != 0) {
                 throw new IOException("Invalid Polar chunk count footer");
             }
-            try (var extension = new DataInputStream(new BufferedInputStream(new InflaterInputStream(in)))) {
+            var compressed = ByteStreams.limit(in, extensionSize - 4L);
+            InputStream decoded = magic == LEGACY_MAGIC ? new InflaterInputStream(compressed) : new ZstdInputStream(compressed);
+            try (var extension = new DataInputStream(new BufferedInputStream(decoded))) {
                 int count = extension.readInt();
                 if (count < 0) throw new IOException("Invalid Polar record count");
                 for (int i = 0; i < count; i++) {
-                    byte[] key = readRecord(extension, MAX_RECORD_KEY_BYTES);
-                    if (records.put(key, readRecord(extension, MAX_RECORD_BYTES)) != null) {
+                    byte[] record = readPackedRecord(extension, magic == LEGACY_MAGIC);
+                    if (!records.add(record)) {
                         throw new IOException("Duplicate Polar record");
                     }
                 }
                 if (extension.read() != -1) throw new IOException("Unexpected Polar extension data");
             }
         }
+    }
+
+    private static boolean isNativeMagic(int magic) {
+        return magic == LEGACY_MAGIC || magic == EXTENSION_MAGIC;
     }
 
     static boolean hasNativeHeader(Path file) {
@@ -76,26 +86,29 @@ final class PolarDatabase implements DB {
             readVarInt(in);
             in.skipNBytes(2);
             readVarInt(in);
-            return in.readInt() == EXTENSION_MAGIC;
+            return isNativeMagic(in.readInt());
         } catch (IOException e) {
             return false;
         }
     }
 
     static void create(Path file) throws IOException {
-        writeFile(file, Collections.emptyMap());
+        writeFile(file, new byte[0][]);
     }
 
-    private static void writeFile(Path file, Map<byte[], byte[]> records) throws IOException {
+    private static void writeFile(Path file, byte[][] records) throws IOException {
         Path extension = Files.createTempFile(file.getParent(), ".polar-records-", ".tmp");
         try {
-            try (var data = new DataOutputStream(new DeflaterOutputStream(Files.newOutputStream(extension)))) {
-                data.writeInt(records.size());
-                for (var record : records.entrySet()) {
-                    data.writeInt(record.getKey().length);
-                    data.write(record.getKey());
-                    data.writeInt(record.getValue().length);
-                    data.write(record.getValue());
+            try (var data = new DataOutputStream(new BufferedOutputStream(new ZstdOutputStream(Files.newOutputStream(extension))))) {
+                data.writeInt(records.length);
+                for (byte[] record : records) {
+                    int offset = PolarRecords.valueOffset(record);
+                    writeVarInt(data, offset - 2);
+                    writeVarInt(data, PolarRecords.rawLength(record));
+                    writeVarInt(data, record.length - PolarRecords.payloadOffset(record));
+                    data.write(record, 2, offset - 2);
+                    int start = PolarRecords.payloadOffset(record);
+                    data.write(record, start, record.length - start);
                 }
             }
             long packedSize = Files.size(extension) + 4;
@@ -151,16 +164,32 @@ final class PolarDatabase implements DB {
 
     synchronized void flush() throws IOException {
         if (!dirty) return;
-        writeFile(file, records);
+        writeFile(file, records.sorted());
         dirty = false;
     }
 
-    private static byte[] readRecord(DataInputStream in, int maxSize) throws IOException {
-        int length = in.readInt();
-        if (length < 0 || length > maxSize) throw new IOException("Invalid Polar record length");
-        byte[] value = new byte[length];
-        in.readFully(value);
-        return value;
+    private static byte[] readPackedRecord(DataInputStream in, boolean legacy) throws IOException {
+        int keyLength = legacy ? in.readInt() : readVarInt(in);
+        if (keyLength < 0 || keyLength > MAX_RECORD_KEY_BYTES) throw new IOException("Invalid Polar key length");
+        byte[] key = null;
+        if (legacy) {
+            key = new byte[keyLength];
+            in.readFully(key);
+        }
+        int valueLength = legacy ? in.readInt() : readVarInt(in);
+        if (valueLength < 0 || valueLength > MAX_RECORD_BYTES) throw new IOException("Invalid Polar value length");
+        if (legacy) {
+            byte[] value = new byte[valueLength];
+            in.readFully(value);
+            return PolarRecords.pack(key, value);
+        }
+        int storedLength = readVarInt(in);
+        if (storedLength > valueLength) throw new IOException("Invalid packed Polar value length");
+        byte[] record = PolarRecords.allocate(keyLength, valueLength, storedLength);
+        in.readFully(record, 2, keyLength);
+        in.readFully(record, PolarRecords.payloadOffset(record), storedLength);
+        if (!PolarRecords.validPayload(record)) throw new IOException("Invalid sparse Polar value");
+        return record;
     }
 
     private static int readVarInt(DataInputStream in) throws IOException {
@@ -193,8 +222,7 @@ final class PolarDatabase implements DB {
     @Override
     public synchronized byte[] get(byte[] key) {
         requireOpen();
-        byte[] value = records.get(key);
-        return value == null ? null : value.clone();
+        return records.get(key);
     }
 
     @Override
@@ -234,13 +262,12 @@ final class PolarDatabase implements DB {
         changes.forEach(new WriteBatchImpl.Handler() {
             @Override
             public void put(Slice key, Slice value) {
-                byte[] previous = records.put(key.getBytes(), value.getBytes());
-                dirty |= previous == null || !Arrays.equals(previous, value.getBytes());
+                dirty |= records.put(key.getBytes(), value.getBytes());
             }
 
             @Override
             public void delete(Slice key) {
-                dirty |= records.remove(key.getBytes()) != null;
+                dirty |= records.remove(key.getBytes());
             }
         });
     }
@@ -287,8 +314,7 @@ final class PolarDatabase implements DB {
     @Override
     public synchronized DBIterator iterator() {
         requireOpen();
-        var entries = records.entrySet().stream().map(entry -> Map.entry(entry.getKey(), entry.getValue())).toList();
-        return new RecordIterator(entries);
+        return new RecordIterator(records.sorted());
     }
 
     @Override
@@ -328,25 +354,31 @@ final class PolarDatabase implements DB {
     }
 
     private static final class RecordIterator implements DBIterator {
-        private final List<Map.Entry<byte[], byte[]>> entries;
+        private final byte[][] entries;
         private int cursor;
 
-        private RecordIterator(List<Map.Entry<byte[], byte[]>> entries) { this.entries = entries; }
+        private RecordIterator(byte[][] entries) { this.entries = entries; }
 
         @Override
         public void seek(byte[] key) {
-            int index = Collections.binarySearch(entries, Map.entry(key, new byte[0]), Map.Entry.comparingByKey(KEY_ORDER));
-            cursor = index < 0 ? -index - 1 : index;
+            int low = 0, high = entries.length;
+            while (low < high) {
+                int mid = (low + high) >>> 1;
+                byte[] record = entries[mid];
+                if (Arrays.compareUnsigned(record, 2, PolarRecords.valueOffset(record), key, 0, key.length) < 0) low = mid + 1;
+                else high = mid;
+            }
+            cursor = low;
         }
 
         @Override
         public void seekToFirst() { cursor = 0; }
 
         @Override
-        public void seekToLast() { cursor = Math.max(0, entries.size() - 1); }
+        public void seekToLast() { cursor = Math.max(0, entries.length - 1); }
 
         @Override
-        public boolean hasNext() { return cursor < entries.size(); }
+        public boolean hasNext() { return cursor < entries.length; }
 
         @Override
         public boolean hasPrev() { return cursor > 0; }
@@ -378,8 +410,7 @@ final class PolarDatabase implements DB {
         }
 
         private Map.Entry<byte[], byte[]> copy(int index) {
-            var entry = entries.get(index);
-            return Map.entry(entry.getKey().clone(), entry.getValue().clone());
+            return PolarRecords.copyEntry(entries[index]);
         }
 
         @Override
