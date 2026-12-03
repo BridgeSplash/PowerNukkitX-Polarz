@@ -31,6 +31,10 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "powernukkitx"
+val polarzCheckout = file("../Polarz/pnx3")
+if (polarzCheckout.isDirectory) {
+    includeBuild(polarzCheckout) { name = "polarz" }
+}
 
 // Enable Gradle enterprise features for better build insights
 enableFeaturePreview("STABLE_CONFIGURATION_CACHE")

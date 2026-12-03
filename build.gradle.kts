@@ -50,6 +50,7 @@ dependencies {
     api(libs.stateless4j)
     api(libs.bedrock.connection)
 
+    implementation("org.powernukkitx:polarz:0.1.0-SNAPSHOT")
     implementation(libs.bundles.leveldb)
     implementation(libs.rng.simple)
     implementation(libs.rng.sampling)

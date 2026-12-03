@@ -21,16 +21,16 @@ import org.powernukkitx.registry.Registries;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
-import java.nio.ByteBuffer;
+import org.powernukkitx.polarz.PolarStore;
 import java.util.ArrayList;
 import java.util.List;
 
 final class PolarChunkSerializer {
     private static final int VERSION = 1;
-    private static final int KEY_PREFIX = 0x5043484b;
+
 
     static byte[] key(int dimension, int x, int z) {
-        return ByteBuffer.allocate(16).putInt(KEY_PREFIX).putInt(dimension).putInt(x).putInt(z).array();
+        return PolarStore.chunkKey(dimension, x, z);
     }
 
     static void write(WriteBatch batch, IChunk chunk) {

@@ -35,6 +35,10 @@
 - 🗃️ Full Item, Block and Container Support
 - 🗿 More features to discover...
 
+## Polarz world storage
+
+The server builds against the Java 21 library in the sibling `Polarz/pnx3` checkout. Clone [KanadeBlue/Polarz](https://github.com/KanadeBlue/Polarz) alongside this repository, or install `org.powernukkitx:polarz:0.1.0-SNAPSHOT` into Maven Local.
+
 ## 🛠️ Getting Started
 
 To get started, check out our [documentation](https://powernukkitx.org/docs/).
