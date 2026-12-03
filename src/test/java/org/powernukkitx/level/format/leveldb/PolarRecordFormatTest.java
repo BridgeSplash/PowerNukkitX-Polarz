@@ -46,12 +46,7 @@ class PolarRecordFormatTest {
         }
         assertTrue(PolarDatabase.hasNativeHeader(file));
         try (var in = new DataInputStream(Files.newInputStream(file))) {
-            in.skipNBytes(8);
-            while ((in.readUnsignedByte() & 128) != 0) {}
-            in.skipNBytes(2);
-            while ((in.readUnsignedByte() & 128) != 0) {}
-            assertEquals(0x504e5832, in.readInt());
-            assertEquals(0x28b52ffd, in.readInt());
+            assertEquals(IndexedPolarFile.MAGIC, in.readLong());
         }
         try (var store = new PolarDatabase(file)) {
             assertArrayEquals(large, store.get(new byte[0]));

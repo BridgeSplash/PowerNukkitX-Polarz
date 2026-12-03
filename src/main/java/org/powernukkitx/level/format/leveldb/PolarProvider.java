@@ -18,6 +18,12 @@ public final class PolarProvider extends LevelDBProvider {
 
     private static final byte[] CONFIG_KEY = "PNX_POLAR_CONFIG".getBytes(StandardCharsets.UTF_8);
 
+    static PolarDatabase openStore(Path file) throws IOException {
+        var server = org.powernukkitx.Server.getInstance();
+        if (server == null || server.getSettings() == null) return new PolarDatabase(file);
+        return new PolarDatabase(file, () -> {}, server.getSettings().chunkSettings().polarCompression());
+    }
+
     static byte[] metadataKey(DimensionData dimension) {
         return ("PNX_POLAR_METADATA_" + dimension.getDimensionId()).getBytes(StandardCharsets.UTF_8);
     }
@@ -32,12 +38,13 @@ public final class PolarProvider extends LevelDBProvider {
         synchronized (CACHE) {
             storage = CACHE.get(path);
             if (storage == null) {
-                storage = new LevelDBStorage(path, new PolarDatabase(snapshotPath(directory)));
+                storage = new LevelDBStorage(path, openStore(snapshotPath(directory)));
                 CACHE.put(path, storage);
             }
             storage.incrementRefCount();
         }
         try {
+            if (storage.getDb() instanceof PolarDatabase database) database.ensureIndexed();
             return load.getAsBoolean();
         } finally {
             storage.close();
@@ -49,7 +56,7 @@ public final class PolarProvider extends LevelDBProvider {
         synchronized (CACHE) {
             var loaded = CACHE.get(path);
             if (loaded != null) return decodeConfig(loaded.getDb().get(CONFIG_KEY));
-            try (var store = new PolarDatabase(snapshotPath(directory))) {
+            try (var store = openStore(snapshotPath(directory))) {
                 return decodeConfig(store.get(CONFIG_KEY));
             }
         }
@@ -77,7 +84,7 @@ public final class PolarProvider extends LevelDBProvider {
             }
             Path snapshot = snapshotPath(directory);
             if (Files.notExists(snapshot)) PolarDatabase.create(snapshot);
-            try (var store = new PolarDatabase(snapshot)) {
+            try (var store = openStore(snapshot)) {
                 if (store.get(CONFIG_KEY) == null) store.put(CONFIG_KEY, bytes);
             }
         }
@@ -107,7 +114,7 @@ public final class PolarProvider extends LevelDBProvider {
                 initializeMetadata(loaded.getDb(), generator, name);
                 loaded.flush();
             } else {
-                try (var store = new PolarDatabase(snapshot)) {
+                try (var store = openStore(snapshot)) {
                     initializeMetadata(store, generator, name);
                 }
             }

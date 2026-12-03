@@ -373,3 +373,26 @@ tasks.configureEach {
         enabled = false
     }
 }
+
+val jmhSource = sourceSets.create("jmh") {
+    compileClasspath += sourceSets.main.get().output
+    runtimeClasspath += sourceSets.main.get().output
+}
+configurations[jmhSource.implementationConfigurationName].extendsFrom(configurations.implementation.get())
+dependencies {
+    add(jmhSource.implementationConfigurationName, libs.jmh.core)
+    add(jmhSource.annotationProcessorConfigurationName, libs.jmh.generator)
+}
+tasks.named<JavaCompile>(jmhSource.compileJavaTaskName) {
+    options.annotationProcessorPath = configurations[jmhSource.annotationProcessorConfigurationName]
+}
+tasks.register<JavaExec>("polarJmh") {
+    group = "verification"
+    description = "Runs forked Polar storage benchmarks and writes build/polar-jmh.json."
+    dependsOn(jmhSource.classesTaskName)
+    classpath = jmhSource.runtimeClasspath
+    mainClass.set("org.openjdk.jmh.Main")
+    args("PolarStorageBenchmark", "-foe", "true", "-rf", "json", "-rff",
+        layout.buildDirectory.file("polar-jmh.json").get().asFile.absolutePath)
+}
+

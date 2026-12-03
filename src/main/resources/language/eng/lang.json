@@ -159,6 +159,7 @@
   "pnx.settings.chunk.spawnlimit": "Limits how many entities can spawn naturally in a chunk. ",
   "pnx.settings.chunk.checkfortickable": "Check for redstone and liquids to be ticked once at chunk load.",
   "pnx.settings.chunk.saveGenerated": "If enabled, every new generated chunk will be saved. Improves performance but world sizes will grow faster.",
+  "pnx.settings.chunk.polarCompression": "Native Polar compression for new writes. ZSTD compresses each record. STORED writes raw Zstandard blocks.",
   "pnx.settings.chunk.convertBDSChunks": "Enable this if your BDS imported map have invisble chests, signs, beds, etc.",
   "pnx.settings.chunk.disableblockticking": "List for ticking disabled blocks. Example: minecraft:lava",
   "pnx.settings.network.queryplugins": "Whether the query protocol displays plugin information",

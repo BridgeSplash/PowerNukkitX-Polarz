@@ -394,6 +394,10 @@ public class Level implements Metadatable {
     private final String folderPath;
     private Vector3 mutableBlock;
     private boolean autoSave;
+    private final AtomicBoolean polarSaveRequested = new AtomicBoolean();
+    private static final long POLAR_SAVE_BUDGET_NANOS = 2_000_000L;
+    private long[] polarSaveChunks;
+    private int polarSaveCursor;
     private BlockMetadataStore blockMetadata;
     private final Vector3 temporalVector;
     private final int chunkTickRadius;
@@ -1450,6 +1454,7 @@ public class Level implements Metadatable {
         long phaseStart = prof ? System.nanoTime() : 0;
         try {
             getScheduler().mainThreadHeartbeat(currentTick);
+            advancePolarSave();
             if (prof) phase[0] = -phaseStart + (phaseStart = System.nanoTime());
             updateBlockLight();
             if (prof) phase[1] = -phaseStart + (phaseStart = System.nanoTime());
@@ -2272,6 +2277,14 @@ public class Level implements Metadatable {
     }
 
     public boolean save(boolean force) {
+        return save(force, false);
+    }
+
+    public boolean autoSave() {
+        return save(false, true);
+    }
+
+    private boolean save(boolean force, boolean background) {
         if (!this.getAutoSave() && !force) {
             return false;
         }
@@ -2287,9 +2300,47 @@ public class Level implements Metadatable {
         levelProvider.setNoSleepNight(this.noSleepNights);
         levelProvider.setCurrentTick(this.levelCurrentTick);
         levelProvider.setGameRules(this.gameRules);
-        this.saveChunks();
-        levelProvider.saveLevelData();
+        if (background && levelProvider instanceof org.powernukkitx.level.format.leveldb.PolarProvider) {
+            polarSaveRequested.set(true);
+        } else {
+            this.saveChunks();
+            levelProvider.saveLevelData();
+        }
         return true;
+    }
+
+    private void advancePolarSave() {
+        if (polarSaveChunks == null && !polarSaveRequested.get()) return;
+        if (!getAutoSave()) {
+            polarSaveRequested.set(false);
+            polarSaveChunks = null;
+            return;
+        }
+        var polar = (org.powernukkitx.level.format.leveldb.PolarProvider) requireProvider();
+        var loaded = polar.getLoadedChunks();
+        if (polarSaveChunks == null) {
+            polarSaveRequested.set(false);
+            polarSaveChunks = loaded.values().stream()
+                    .filter(IChunk::hasChanged).mapToLong(IChunk::getIndex).toArray();
+            polarSaveCursor = 0;
+        }
+        long started = System.nanoTime();
+        while (polarSaveCursor < polarSaveChunks.length) {
+            long key = polarSaveChunks[polarSaveCursor++];
+            IChunk chunk = loaded.get(key);
+            if (chunk != null && chunk.hasChanged()) {
+                chunk.setChanged(false);
+                try {
+                    polar.saveChunk(chunk.getX(), chunk.getZ(), chunk);
+                } catch (RuntimeException failure) {
+                    chunk.setChanged(true);
+                    throw failure;
+                }
+            }
+            if (System.nanoTime() - started >= POLAR_SAVE_BUDGET_NANOS) return;
+        }
+        polarSaveChunks = null;
+        polar.saveLevelData(true);
     }
 
     public void saveChunks() {

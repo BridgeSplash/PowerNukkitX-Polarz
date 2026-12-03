@@ -12,6 +12,10 @@ import java.util.ArrayList;
 @Data
 @Accessors(fluent = true)
 public class ChunkSettings extends OkaeriConfig {
+    public enum PolarCompression { ZSTD, STORED }
+
+    @Comment("pnx.settings.chunk.polarCompression")
+    PolarCompression polarCompression = PolarCompression.ZSTD;
     @Comment("pnx.settings.chunk.spawnlimit")
     int spawnLimit = 3;
     @Comment("pnx.settings.chunk.perticksend")

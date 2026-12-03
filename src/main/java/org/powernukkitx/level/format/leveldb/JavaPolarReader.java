@@ -17,7 +17,7 @@ final class JavaPolarReader {
         int index(int cell) { return indices == null ? 0 : indices[cell]; }
     }
     record Section(int y, Palette blocks, Palette biomes) {}
-    record Chunk(int x, int z, List<Section> sections) {}
+    record Chunk(int x, int z, List<Section> sections, boolean hasExtraData) {}
     record BlockEntity(String id, NbtMap data) {}
     record World(List<Chunk> chunks, List<BlockEntity> blockEntities) {}
 
@@ -100,8 +100,9 @@ final class JavaPolarReader {
             }
             int heightmaps = Integer.bitCount(in.readInt());
             for (int j = 0; j < heightmaps; j++) in.skipNBytes(8L * count(in, 4096));
-            if (version > 2) skipBlob(in);
-            chunks.add(new Chunk(x, z, sections));
+            int customBytes = version > 2 ? count(in, MAX_BYTES) : 0;
+            in.skipNBytes(customBytes);
+            chunks.add(new Chunk(x, z, sections, entities != 0 || customBytes != 0));
         }
         if (in.read() != -1) throw new IOException("Unexpected trailing Polar data");
         return new World(chunks, blockEntities);

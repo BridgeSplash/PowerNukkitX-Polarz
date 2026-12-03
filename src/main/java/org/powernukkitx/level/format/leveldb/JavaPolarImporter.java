@@ -61,8 +61,9 @@ public final class JavaPolarImporter {
                 : directory.resolve(PolarDatabase.FILE_NAME);
         Path staging = Files.createTempDirectory(directory, ".polar-import-");
         Path snapshot = staging.resolve(PolarDatabase.FILE_NAME);
+        int stored;
         try {
-            writeWorld(server, staging, worldName, source, palette);
+            stored = writeWorld(server, staging, worldName, source, palette);
             if (Files.exists(target, LinkOption.NOFOLLOW_LINKS)) {
                 throw new IOException("A snapshot already occupies " + target.getFileName());
             }
@@ -73,7 +74,8 @@ public final class JavaPolarImporter {
         }
 
         server.getLogger().info("Imported " + source.chunks().size() + " Java Polar chunks from "
-                + upload.getFileName() + " into " + worldName);
+                + upload.getFileName() + " into " + worldName + " (" + stored + " stored, "
+                + (source.chunks().size() - stored) + " implicit void)");
         if (skippedSigns > 0) {
             server.getLogger().warning("Skipped " + skippedSigns + " blank Java sign records in " + worldName);
         }
@@ -131,7 +133,7 @@ public final class JavaPolarImporter {
                 .allMatch(message -> message.isBlank() || message.equals("\"\""));
     }
 
-    private static void writeWorld(Server server, Path staging, String worldName,
+    private static int writeWorld(Server server, Path staging, String worldName,
                                    JavaPolarReader.World source, Palette palette) throws IOException {
         var generator = new LevelConfig.GeneratorConfig().name("void")
                 .dimensionData(DimensionEnum.OVERWORLD.getDimensionData()).preset(Map.of());
@@ -140,22 +142,31 @@ public final class JavaPolarImporter {
         var level = new Level(server, worldName, staging.toString(), 1, PolarProvider.class, generator);
         level.setAutoSave(false);
         try {
+            int stored = 0;
             for (var sourceChunk : source.chunks()) {
+                if (!sourceChunk.hasExtraData() && sourceChunk.sections().stream().allMatch(JavaPolarImporter::defaultVoid)) continue;
+                stored++;
                 writeChunk(level, sourceChunk, palette);
             }
             var provider = level.getProvider();
             provider.setSpawn(findSpawn(level, source.chunks()));
             provider.saveChunks();
             provider.saveLevelData();
+            return stored;
         } finally {
             level.close();
         }
     }
 
+    private static boolean defaultVoid(JavaPolarReader.Section section) {
+        return section.blocks().names().stream().allMatch(name -> name.equals(AIR) || name.equals("air"))
+                && section.biomes().names().stream().allMatch(name -> name.equals("minecraft:plains") || name.equals("plains"));
+    }
+
     private static void writeChunk(Level level, JavaPolarReader.Chunk source, Palette palette) {
         IChunk chunk = level.getProvider().getChunk(source.x(), source.z(), true);
         for (var section : source.sections()) {
-            writeSection(chunk, section, palette);
+            if (!defaultVoid(section)) writeSection(chunk, section, palette);
         }
         chunk.recalculateHeightMap();
         chunk.populateSkyLight();
@@ -199,6 +210,7 @@ public final class JavaPolarImporter {
         for (var source : chunks) {
             if (source.sections().isEmpty()) continue;
             IChunk chunk = level.getProvider().getChunk(source.x(), source.z(), false);
+            if (chunk == null) continue;
             for (int z = 0; z < 16; z++) {
                 for (int x = 0; x < 16; x++) {
                     int wx = source.x() * 16 + x;

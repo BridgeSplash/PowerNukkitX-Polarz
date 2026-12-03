@@ -1,7 +1,7 @@
 package org.powernukkitx.level.format.leveldb;
 
-import it.unimi.dsi.fastutil.Hash;
-import it.unimi.dsi.fastutil.objects.ObjectOpenCustomHashSet;
+
+
 
 import java.util.Arrays;
 import java.util.Map;
@@ -9,21 +9,6 @@ import java.util.Map;
 final class PolarRecords {
     private static final byte[] ZERO_BLOCK = new byte[32];
     private static final int HEADER = 2;
-    private static final Hash.Strategy<byte[]> KEYS = new Hash.Strategy<>() {
-        public int hashCode(byte[] record) {
-            if (record == null) return 0;
-            int hash = 1;
-            for (int i = HEADER, end = valueOffset(record); i < end; i++) hash = 31 * hash + record[i];
-            return hash;
-        }
-
-        public boolean equals(byte[] left, byte[] right) {
-            return left == right || (left != null && right != null && compare(left, right) == 0);
-        }
-    };
-
-    private final ObjectOpenCustomHashSet<byte[]> index = new ObjectOpenCustomHashSet<>(KEYS);
-
     static byte[] allocate(int keyLength, int rawLength, int storedLength) {
         byte[] record = new byte[HEADER + keyLength + Integer.BYTES + storedLength];
         record[0] = (byte) (keyLength >>> 8);
@@ -74,10 +59,13 @@ final class PolarRecords {
     static boolean validPayload(byte[] record) {
         int raw = rawLength(record);
         int start = payloadOffset(record);
+        if (record.length - start > raw) return false;
         if (record.length - start == raw) return true;
         int blocks = Math.ceilDiv(raw, ZERO_BLOCK.length);
         int expected = start + Math.ceilDiv(blocks, 8);
         if (expected > record.length) return false;
+        int remaining = blocks & 7;
+        if (remaining != 0 && ((record[expected - 1] & 255) >>> remaining) != 0) return false;
         for (int block = 0; block < blocks; block++) {
             if ((record[start + (block >>> 3)] & (1 << (block & 7))) != 0) {
                 expected += Math.min(ZERO_BLOCK.length, raw - block * ZERO_BLOCK.length);
@@ -86,7 +74,7 @@ final class PolarRecords {
         return expected == record.length;
     }
 
-    private static byte[] unpack(byte[] record) {
+    static byte[] unpack(byte[] record) {
         int raw = rawLength(record);
         int start = payloadOffset(record);
         if (record.length - start == raw) return Arrays.copyOfRange(record, start, record.length);
@@ -111,48 +99,9 @@ final class PolarRecords {
         return Arrays.compareUnsigned(left, HEADER, valueOffset(left), right, HEADER, valueOffset(right));
     }
 
-    static byte[] probe(byte[] key) {
-        byte[] record = allocate(key.length, 0, 0);
-        System.arraycopy(key, 0, record, HEADER, key.length);
-        return record;
-    }
-
     static Map.Entry<byte[], byte[]> copyEntry(byte[] record) {
         int offset = valueOffset(record);
         return Map.entry(Arrays.copyOfRange(record, HEADER, offset), unpack(record));
     }
 
-    boolean add(byte[] record) {
-        return index.add(record);
-    }
-
-    boolean put(byte[] key, byte[] value) {
-        byte[] record = pack(key, value);
-        byte[] previous = index.addOrGet(record);
-        if (previous == record) return true;
-        if (Arrays.equals(previous, record)) return false;
-        index.remove(previous);
-        index.add(record);
-        return true;
-    }
-
-    boolean remove(byte[] key) {
-        return key.length <= 65535 && index.remove(probe(key));
-    }
-
-    byte[] get(byte[] key) {
-        byte[] record = key.length > 65535 ? null : index.get(probe(key));
-        return record == null ? null : unpack(record);
-    }
-
-    byte[][] sorted() {
-        byte[][] snapshot = index.toArray(new byte[index.size()][]);
-        Arrays.sort(snapshot, PolarRecords::compare);
-        return snapshot;
-    }
-
-    void clear() {
-        index.clear();
-        index.trim();
-    }
 }

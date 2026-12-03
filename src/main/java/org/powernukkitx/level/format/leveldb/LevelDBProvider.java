@@ -119,7 +119,7 @@ public class LevelDBProvider implements LevelProvider {
             this.storage = CACHE.computeIfAbsent(path, p -> {
                 try {
                     if (polar) {
-                        return new LevelDBStorage(p, new PolarDatabase(PolarProvider.snapshotPath(Path.of(p))));
+                        return new LevelDBStorage(p, PolarProvider.openStore(PolarProvider.snapshotPath(Path.of(p))));
                     }
                     return new LevelDBStorage(0, p, new Options()
                             .createIfMissing(true)
@@ -682,6 +682,10 @@ public class LevelDBProvider implements LevelProvider {
 
     @Override
     public void saveLevelData() {
+        saveLevelData(false);
+    }
+
+    public void saveLevelData(boolean background) {
         flushWorldDynamicProperties();
         storage.writeVillages(getDimensionData(), level.getVillageManager().getVillages());
         if (polar) {
@@ -690,7 +694,8 @@ public class LevelDBProvider implements LevelProvider {
             } catch (IOException e) {
                 throw new UncheckedIOException("Failed to serialize Polar level metadata", e);
             }
-            storage.flush();
+            if (background && storage.getDb() instanceof PolarDatabase database) database.flushAsync();
+            else storage.flush();
         } else {
             writeLevelDat(path, getDimensionData(), this.levelDat);
         }

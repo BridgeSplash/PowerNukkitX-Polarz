@@ -1150,7 +1150,7 @@ public class Server {
             }
 
             for (Level level : this.levelArray) {
-                level.save();
+                level.autoSave();
             }
             this.getScoreboardManager().save();
         }

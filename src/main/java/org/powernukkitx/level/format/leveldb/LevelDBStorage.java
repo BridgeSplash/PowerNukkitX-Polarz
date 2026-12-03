@@ -186,7 +186,7 @@ public final class LevelDBStorage {
         Map<UUID, Map<String, CompoundTag>> villageData = new HashMap<>();
 
         byte[] prefixBytes = prefix.getBytes(StandardCharsets.UTF_8);
-        try (DBIterator iterator = this.db.iterator()) {
+        try (DBIterator iterator = this.db instanceof PolarDatabase polar ? polar.prefixIterator(prefixBytes) : this.db.iterator()) {
             for (iterator.seek(prefixBytes); iterator.hasNext(); iterator.next()) {
                 var entry = iterator.peekNext();
                 if (!startsWith(entry.getKey(), prefixBytes)) {
@@ -220,7 +220,7 @@ public final class LevelDBStorage {
         String prefix = getVillagePrefix(dimension);
         Pattern pattern = getVillageKeyPattern(prefix);
         byte[] prefixBytes = prefix.getBytes(StandardCharsets.UTF_8);
-        try (WriteBatch batch = this.db.createWriteBatch(); DBIterator iterator = this.db.iterator()) {
+        try (WriteBatch batch = this.db.createWriteBatch(); DBIterator iterator = this.db instanceof PolarDatabase polar ? polar.prefixIterator(prefixBytes) : this.db.iterator()) {
             for (iterator.seek(prefixBytes); iterator.hasNext(); iterator.next()) {
                 byte[] key = iterator.peekNext().getKey();
                 if (!startsWith(key, prefixBytes)) {
